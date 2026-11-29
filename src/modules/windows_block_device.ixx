@@ -398,6 +398,9 @@ struct ThreadLocalResourceAggregate {
 
     [[msvc::noinline]]
     ThreadLocalResourceAggregate() noexcept;
+
+    [[msvc::noinline]]
+    auto AllocateBuffer() noexcept -> void;
 };
 
 struct WindowsBlockDeviceSettings {
@@ -637,6 +640,9 @@ struct WindowsBlockDevice
         };
 
         if (read_length <= kRetainedReadBufferSize) {
+            if (!read_resources.retained_buffer) {
+                read_resources.AllocateBuffer();
+            }
             return read_into_bounce_buffer_and_copy_to_destination(
                 read_resources.retained_buffer.get());
         }

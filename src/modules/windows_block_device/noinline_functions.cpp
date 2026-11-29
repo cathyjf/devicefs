@@ -16,31 +16,6 @@ import devicefs.stream_writer;
 namespace devicefs::filesystem_internal {
 
 ThreadLocalResourceAggregate::ThreadLocalResourceAggregate() noexcept :
-    retained_buffer{[] static noexcept {
-        static auto alignment_once = std::once_flag{};
-        std::call_once(alignment_once,[] static noexcept {
-            if (WindowsBlockDeviceSettings::read_buffer_alignment ==
-                    std::align_val_t{}) {
-                auto information = SYSTEM_INFO{};
-                GetSystemInfo(&information);
-                WindowsBlockDeviceSettings::read_buffer_alignment =
-                    std::align_val_t{information.dwPageSize};
-            }
-        });
-        auto buffer = NewAlignedBuffer(
-            WindowsBlockDeviceSettings::kRetainedReadBufferSize,
-            WindowsBlockDeviceSettings::read_buffer_alignment);
-        if (!buffer) {
-            devicefs::WriteToStream(devicefs::stderr,
-                "devicefs: failed to allocate retained read buffer "
-                "of {} bytes with {}-byte alignment\n",
-                WindowsBlockDeviceSettings::kRetainedReadBufferSize,
-                std::to_underlying(
-                    WindowsBlockDeviceSettings::read_buffer_alignment));
-            std::_Exit(ERROR_NOT_ENOUGH_MEMORY);
-        }
-        return buffer;
-    }()},
     event{[] static noexcept {
         auto event = wil::unique_event_nothrow{};
         if (!event.try_create(wil::EventOptions::ManualReset, nullptr)) {
@@ -51,7 +26,33 @@ ThreadLocalResourceAggregate::ThreadLocalResourceAggregate() noexcept :
             std::_Exit(error);
         }
         return event;
-    }()} {}
+    }()} {
+    static auto alignment_once = std::once_flag{};
+    std::call_once(alignment_once, [] static noexcept {
+        if (WindowsBlockDeviceSettings::read_buffer_alignment ==
+                std::align_val_t{}) {
+            auto information = SYSTEM_INFO{};
+            GetSystemInfo(&information);
+            WindowsBlockDeviceSettings::read_buffer_alignment =
+                std::align_val_t{information.dwPageSize};
+        }
+    });
+}
+
+auto ThreadLocalResourceAggregate::AllocateBuffer() noexcept -> void {
+    if ((retained_buffer = NewAlignedBuffer(
+            WindowsBlockDeviceSettings::kRetainedReadBufferSize,
+            WindowsBlockDeviceSettings::read_buffer_alignment))) [[likely]] {
+        return;
+    }
+    devicefs::WriteToStream(devicefs::stderr,
+        "devicefs: failed to allocate retained read buffer "
+        "of {} bytes with {}-byte alignment\n",
+        WindowsBlockDeviceSettings::kRetainedReadBufferSize,
+        std::to_underlying(
+            WindowsBlockDeviceSettings::read_buffer_alignment));
+    std::_Exit(ERROR_NOT_ENOUGH_MEMORY);
+}
 
 auto ErrorClosure::operator()(const DWORD error) const noexcept -> NTSTATUS {
     devicefs::WriteToStream(

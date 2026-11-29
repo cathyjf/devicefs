@@ -642,9 +642,34 @@ private:
     std::atomic_bool failed_ = false;
 };
 
+struct AllocationBitmap {
+    std::uint64_t volume_size;
+    decltype(std::declval<devicefs::WindowsBlockDevice<true>>().
+        allocation_bitmap) bitmap;
+
+    static auto FromFilename(const std::filesystem::path &snapshot,
+        const std::string_view description) {
+        auto device = devicefs::WindowsBlockDevice<true>::FromFilename(
+            snapshot, false, false, description);
+        return AllocationBitmap{
+            .volume_size = device.length,
+            .bitmap = std::move(device.allocation_bitmap)
+        };
+    }
+
+    template <auto Extent>
+    auto SynthesizeFreeClusters(const std::span<unsigned char, Extent> output,
+        const std::uint64_t offset) const noexcept {
+        if (output.empty()) {
+            return;
+        }
+        bitmap.SynthesizeFreeClusters(output.data(), output.size(), offset);
+    }
+};
+
 struct VerificationAllocation {
-    devicefs::SnapshotAllocationBitmap baseline;
-    devicefs::SnapshotAllocationBitmap payload;
+    AllocationBitmap baseline;
+    AllocationBitmap payload;
 };
 
 enum class SnapshotEndpoint {
@@ -737,26 +762,8 @@ struct VerificationJob {
     return result;
 }
 
-[[nodiscard]] auto LoadVerificationAllocation(
-    const VolumeReport &volume) {
-    auto baseline = devicefs::LoadSnapshotAllocationBitmap(
-        volume.interval.baseline_device, kBaselineDescription);
-    auto payload = devicefs::LoadSnapshotAllocationBitmap(
-        volume.interval.payload_device, kPayloadDescription);
-    if (baseline.VolumeSize() != payload.VolumeSize()) {
-        throw std::runtime_error(std::format(
-            "the retained snapshot '{}' is {} bytes, but the new snapshot '{}' "
-            "is {} bytes",
-            volume.interval.baseline_device, baseline.VolumeSize(),
-            volume.interval.payload_device, payload.VolumeSize()));
-    }
-    return VerificationAllocation{
-        .baseline = std::move(baseline),
-        .payload = std::move(payload),
-    };
-}
-
-[[nodiscard]] auto AllocateComparisonBuffer(const HANDLE snapshot, const std::string_view source) {
+[[nodiscard]] auto AllocateComparisonBuffer(const HANDLE snapshot,
+    const std::string_view source) {
     const auto alignment = QueryBufferAlignment(snapshot);
     if (!alignment) {
         WinError("could not query buffer alignment for verification snapshot '{}'",
@@ -932,7 +939,7 @@ auto VerifySnapshotRange(
             payload.get(), range_start, kPayloadDescription,
             volume.interval.payload_device);
 
-        const auto cluster_size = allocation.baseline.ClusterSize();
+        const auto cluster_size = allocation.baseline.bitmap.cluster_size;
         for (auto offset = range_start; offset < range_end;
             offset += kComparisonChunkSize) {
             if (state.Failed() ||
@@ -1459,7 +1466,7 @@ auto PrintVerificationResult(
     }
     if (!job.ownership.queried_clusters.empty()) {
         PrintClusterOwnership(output, job.ownership,
-            job.allocation->baseline.ClusterSize());
+            job.allocation->baseline.bitmap.cluster_size);
     }
 }
 
@@ -1506,9 +1513,19 @@ auto PrintVerificationResult(
 VerificationJob::VerificationJob(const VolumeReport &volume) :
     volume{volume} {
     try {
-        allocation.emplace(
-            LoadVerificationAllocation(volume));
-        volume_size = allocation->baseline.VolumeSize();
+        auto baseline = AllocationBitmap::FromFilename(
+            volume.interval.baseline_device, kBaselineDescription);
+        auto payload = AllocationBitmap::FromFilename(
+            volume.interval.payload_device, kPayloadDescription);
+        if (baseline.volume_size != payload.volume_size) {
+            throw std::runtime_error(std::format(
+                "the retained snapshot '{}' is {} bytes, but the new "
+                "snapshot '{}' is {} bytes",
+                volume.interval.baseline_device, baseline.volume_size,
+                volume.interval.payload_device, payload.volume_size));
+        }
+        allocation.emplace(std::move(baseline), std::move(payload));
+        volume_size = allocation->baseline.volume_size;
     } catch (const std::runtime_error &error) {
         state.Fail(error.what());
     }

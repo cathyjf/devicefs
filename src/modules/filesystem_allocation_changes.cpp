@@ -59,57 +59,6 @@ auto filesystem_internal::AllocationBitmap::ExcludeVssStorage(
     }
 }
 
-struct SnapshotAllocationBitmap::State {
-    std::uint64_t volume_size;
-    filesystem_internal::AllocationBitmap bitmap;
-};
-
-SnapshotAllocationBitmap::SnapshotAllocationBitmap(
-    std::unique_ptr<State> state) noexcept
-    : state_{std::move(state)} {}
-
-SnapshotAllocationBitmap::SnapshotAllocationBitmap(
-    SnapshotAllocationBitmap &&) noexcept = default;
-
-auto SnapshotAllocationBitmap::operator=(
-    SnapshotAllocationBitmap &&) noexcept
-    -> SnapshotAllocationBitmap & = default;
-
-SnapshotAllocationBitmap::~SnapshotAllocationBitmap() = default;
-
-auto SnapshotAllocationBitmap::VolumeSize() const noexcept
-    -> std::uint64_t {
-    return state_->volume_size;
-}
-
-auto SnapshotAllocationBitmap::ClusterSize() const noexcept
-    -> std::uint32_t {
-    return state_->bitmap.cluster_size;
-}
-
-auto SnapshotAllocationBitmap::SynthesizeFreeClusters(
-    const std::span<unsigned char> output,
-    const std::uint64_t offset) const noexcept -> void {
-    if (output.empty()) {
-        return;
-    }
-    state_->bitmap.SynthesizeFreeClusters(
-        output.data(), output.size(), offset);
-}
-
-auto LoadSnapshotAllocationBitmap(
-    const std::string_view snapshot,
-    const std::string_view description) -> SnapshotAllocationBitmap {
-    auto device = WindowsBlockDevice<true>::FromFilename(
-        std::filesystem::path{snapshot}, false, false, description);
-    return SnapshotAllocationBitmap{std::make_unique<
-        SnapshotAllocationBitmap::State>(
-        SnapshotAllocationBitmap::State{
-            .volume_size = device.length,
-            .bitmap = std::move(device.allocation_bitmap),
-        })};
-}
-
 template <std::uint64_t BlockSize>
 auto ReadAllocationChangeBlocks(
     const std::string_view previous_snapshot,

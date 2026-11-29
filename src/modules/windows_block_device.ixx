@@ -43,36 +43,6 @@ using devicefs::terminal::Transcode;
 
 export namespace devicefs {
 
-class SnapshotAllocationBitmap {
-public:
-    SnapshotAllocationBitmap(SnapshotAllocationBitmap &&) noexcept;
-    auto operator=(SnapshotAllocationBitmap &&) noexcept
-        -> SnapshotAllocationBitmap &;
-    ~SnapshotAllocationBitmap();
-
-    [[nodiscard]] auto VolumeSize() const noexcept -> std::uint64_t;
-    [[nodiscard]] auto ClusterSize() const noexcept -> std::uint32_t;
-    auto SynthesizeFreeClusters(
-        std::span<unsigned char> output,
-        std::uint64_t offset) const noexcept -> void;
-
-private:
-    struct State;
-
-    explicit SnapshotAllocationBitmap(
-        std::unique_ptr<State> state) noexcept;
-
-    std::unique_ptr<State> state_;
-
-    friend auto LoadSnapshotAllocationBitmap(
-        std::string_view,
-        std::string_view) -> SnapshotAllocationBitmap;
-};
-
-[[nodiscard]] auto LoadSnapshotAllocationBitmap(
-    std::string_view snapshot,
-    std::string_view description) -> SnapshotAllocationBitmap;
-
 template <std::uint64_t BlockSize>
 struct AllocationChangeBlocks {
     std::uint64_t volume_size = 0;

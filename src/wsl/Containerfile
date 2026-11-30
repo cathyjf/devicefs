@@ -286,7 +286,20 @@ EOF
 # https://packages.debian.org/trixie/lld
 # https://bitbucket.org/cathyjf/proxmox-backup/src/main/debian/control
 #
+# The `proxmox` and `proxmox-backup` repositories are cloned in parallel with
+# the installation of the build tools. The destination paths of the two git
+# clones are designed to match the prepared path overrides in Proxmox Backup's
+# `Cargo.toml` file.
+#
 RUN /bin/devicefs-sh <<'EOF'
+git clone https://git.proxmox.com/git/proxmox \
+    /usr/src/proxmox &
+readonly proxmox_git_task=$!
+
+git clone https://bitbucket.org/cathyjf/proxmox-backup \
+    /usr/src/proxmox-backup &
+readonly proxmox_backup_git_task=$!
+
 apt-get update
 nala install -y --no-autoremove --no-install-recommends \
     binutils \
@@ -300,31 +313,9 @@ nala install -y --no-autoremove --no-install-recommends \
     equivs \
     mold
 rm -rf /var/lib/apt/lists
-EOF
 
-#
-# These are intentionally ordinary clones of the repositories' current default
-# branches. No tag, branch, or commit is selected here. Their sibling paths
-# match the prepared path overrides in Proxmox Backup's Cargo.toml.
-#
-# https://bitbucket.org/cathyjf/proxmox-backup
-# https://git.proxmox.com/?p=proxmox.git
-# https://bitbucket.org/cathyjf/proxmox-backup/src/main/Cargo.toml
-# https://git-scm.com/docs/git-clone
-#
-RUN /bin/devicefs-sh <<'EOF'
-git clone \
-    https://git.proxmox.com/git/proxmox \
-    /usr/src/proxmox &
-readonly git_job_proxmox=$!
-
-git clone \
-    https://bitbucket.org/cathyjf/proxmox-backup \
-    /usr/src/proxmox-backup &
-readonly git_job_proxmox_backup=$!
-
-wait "$git_job_proxmox"
-wait "$git_job_proxmox_backup"
+wait "$proxmox_git_task"
+wait "$proxmox_backup_git_task"
 EOF
 
 # The proxmox-backup checkout can require packages that the configured APT

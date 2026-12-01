@@ -133,7 +133,7 @@ constexpr auto kShareMode =
     devicefs::WriteToStream(devicefs::stdout,
         "  Filesystem root opened.\n"
         "  Querying its volume-GUID name.\n");
-    auto volume_root = wil::unique_cotaskmem_string{};
+    auto volume_root = std::wstring{};
     const auto result = wil::GetFinalPathNameByHandleW(
         partition.get(), volume_root, wil::VolumePrefix::VolumeGuid);
     if (FAILED(result)) {
@@ -141,7 +141,7 @@ constexpr auto kShareMode =
             std::wstring_view{partition_root},
             ExplicitHresult{result});
     }
-    return std::wstring{volume_root.get()};
+    return volume_root;
 }
 
 } // namespace

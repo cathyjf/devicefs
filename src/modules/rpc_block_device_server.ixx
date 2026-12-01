@@ -122,15 +122,11 @@ private:
             active_->get().client_process_identifier_;
     }
 
-    [[gsl::suppress("26429", justification:
-        "A nullable pointer `cursor` (as opposed to a reference) is required "
-        "to perform pointer arithmetic.")]]
-    [[nodiscard]] auto FindDevice(
-        _In_z_ const unsigned char *const symbol) const noexcept
+    [[nodiscard]]
+    auto FindDevice(_In_z_ const unsigned char *const symbol) const noexcept
         -> const DeviceType & {
-        const auto last = devices_.data() + devices_.size() - 1;
-        for (auto cursor = devices_.data(); cursor != last; ++cursor) {
-            const auto &[candidate, device] = *cursor;
+        for (const auto &[candidate, device] :
+                std::span{devices_.data(), devices_.size() - 1}) {
             // `strcmp` compares the null-terminated names directly, avoiding
             // the preliminary length scan needed to construct a string view.
             if (std::strcmp(
@@ -140,7 +136,7 @@ private:
             }
         }
         // An unrecognized name selects the last source.
-        return last->second;
+        return devices_.back().second;
     }
 
     [[gsl::suppress("26429",

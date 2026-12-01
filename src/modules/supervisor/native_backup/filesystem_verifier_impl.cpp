@@ -2896,7 +2896,7 @@ auto PrintProgress(const std::span<VolumeJob> jobs) -> void {
     auto state = VerificationState{};
     auto io_cancellation = SynchronousIoCancellation{};
     auto virtual_disk_lock = wil::srwlock{};
-    const auto vhdx_path = child.Process().readiness_path;
+    const auto &vhdx_path = child.Process().readiness_path;
 
     auto privileges = ProcessPrivilegeEnabler{
         GetCurrentProcess(),
@@ -2907,7 +2907,7 @@ auto PrintProgress(const std::span<VolumeJob> jobs) -> void {
         "the backup and volume-management privileges"sv};
     auto operation = devicefs::async<
         devicefs::FuturePolicy::ProvideAtomicReadiness>([&state,
-        &io_cancellation, &virtual_disk_lock, vhdx_path, device,
+        &io_cancellation, &virtual_disk_lock, &vhdx_path, device,
         cancellation_event] {
         const auto complete = wil::scope_exit([&state] noexcept {
             state.SetPhase(VerificationPhase::Complete);
@@ -2927,9 +2927,8 @@ auto PrintProgress(const std::span<VolumeJob> jobs) -> void {
             Transcode<std::wstring>(device),
             vhdx_path.native(), view.Root(),
             kVerificationWorkerCount);
-        const auto root = std::wstring{view.Root()};
         const auto inventory = InventoryFilesystem(
-            root, VerificationEndpoint::Synthetic,
+            view.Root(), VerificationEndpoint::Synthetic,
             cancellation_event, io_cancellation, state);
         if (!inventory) {
             WinError("VHDX filesystem inventory was cancelled",

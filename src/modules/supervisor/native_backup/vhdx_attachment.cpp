@@ -260,19 +260,17 @@ namespace internal {
 }
 
 [[nodiscard]] auto DetachVhdx(const HANDLE disk) noexcept -> DWORD {
-    return DetachVirtualDisk(
-        disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
+    return DetachVirtualDisk(disk, DETACH_VIRTUAL_DISK_FLAG_NONE, 0);
 }
 
 class AttachedVhdx {
 public:
-    template <typename BeforeFailedAttachmentCleanup>
-    [[nodiscard]] static auto Attach(
-        const std::filesystem::path &path,
+    template <class FailureCallback = std::monostate>
+        requires (std::same_as<FailureCallback, std::monostate> ||
+            std::is_nothrow_invocable_v<FailureCallback>)
+    [[nodiscard]] static auto Attach(const std::filesystem::path &path,
         const HANDLE cancellation_event,
-        BeforeFailedAttachmentCleanup &&before_failed_attachment_cleanup) {
-        static_assert(std::is_nothrow_invocable_v<
-            BeforeFailedAttachmentCleanup>);
+        FailureCallback &&before_failed_attachment_cleanup = {}) {
         if (wil::event_is_signaled(cancellation_event)) {
             WinError("VHDX attachment was cancelled",
                 ExplicitWin32Error{ERROR_CANCELLED});
@@ -302,7 +300,9 @@ public:
                 ExplicitWin32Error{attach_status});
         }
         auto cleanup_failed_attachment = wil::scope_exit([&] noexcept {
-            std::invoke(before_failed_attachment_cleanup);
+            if constexpr (!std::same_as<FailureCallback, std::monostate>) {
+                std::invoke(before_failed_attachment_cleanup);
+            }
             const auto detach_status = DetachVhdx(disk->get());
             if (detach_status != ERROR_SUCCESS) {
                 devicefs::WriteToStream(devicefs::stdout,
@@ -319,14 +319,7 @@ public:
         auto root = QueryAttachedVhdxRoot(
             disk->get(), cancellation_event);
         cleanup_failed_attachment.release();
-        return AttachedVhdx{
-            std::move(*disk), std::move(root)};
-    }
-
-    [[nodiscard]] static auto Attach(
-        const std::filesystem::path &path,
-        const HANDLE cancellation_event) {
-        return Attach(path, cancellation_event, [] noexcept {});
+        return AttachedVhdx{std::move(*disk), std::move(root)};
     }
 
     AttachedVhdx(const AttachedVhdx &) = delete;
@@ -346,8 +339,7 @@ public:
         }
     }
 
-    [[nodiscard]] auto Root() const noexcept
-        -> std::wstring_view {
+    [[nodiscard]] auto Root() const noexcept -> wil::nonnull_zwstring_view {
         return root_;
     }
 
@@ -364,10 +356,8 @@ protected:
     }
 
 private:
-    AttachedVhdx(
-        wil::unique_handle disk,
-        std::wstring root) noexcept
-        : disk_{std::move(disk)}, root_{std::move(root)} {}
+    AttachedVhdx(wil::unique_handle &&disk, std::wstring &&root) noexcept :
+        disk_{std::move(disk)}, root_{std::move(root)} {}
 
     wil::unique_handle disk_;
     std::wstring root_;
@@ -375,27 +365,22 @@ private:
 
 class MountedVolume {
 public:
-    MountedVolume(
-        const std::filesystem::path &directory,
-        const std::wstring_view volume_root)
-        : mount_path_{directory.native()} {
+    MountedVolume(const std::filesystem::path &directory,
+        const wil::nonnull_zwstring_view volume_root) :
+        mount_path_{directory.native()} {
         if (!mount_path_.ends_with(L'\\')) {
             mount_path_.push_back(L'\\');
         }
-        const auto volume_name = std::wstring{volume_root};
-        if (!SetVolumeMountPointW(
-                mount_path_.c_str(), volume_name.c_str())) {
+        if (!SetVolumeMountPointW(mount_path_.c_str(), volume_root.c_str())) {
             WinError("failed to mount the attached volume at {}",
                 std::wstring_view{directory.native()});
         }
     }
 
     MountedVolume(const MountedVolume &) = delete;
-    auto operator=(const MountedVolume &)
-        -> MountedVolume & = delete;
+    auto operator=(const MountedVolume &) -> MountedVolume & = delete;
     MountedVolume(MountedVolume &&) = delete;
-    auto operator=(MountedVolume &&)
-        -> MountedVolume & = delete;
+    auto operator=(MountedVolume &&) -> MountedVolume & = delete;
 
     ~MountedVolume() noexcept {
         if (!DeleteVolumeMountPointW(mount_path_.c_str())) {

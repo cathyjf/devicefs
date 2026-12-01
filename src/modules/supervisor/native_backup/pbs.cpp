@@ -136,7 +136,8 @@ constexpr auto kWslCreationFlags = DWORD{
     return process;
 }
 
-struct CapturePipeOutput {
+class CapturePipeOutput {
+public:
     [[nodiscard]] auto operator()(const std::span<const char8_t> data)
         -> PipeOutputConsumption {
         output.append(data);
@@ -145,12 +146,11 @@ struct CapturePipeOutput {
 
     [[nodiscard]] auto Finish(const DWORD error) {
         if (error != ERROR_SUCCESS) {
-            WinError("could not copy WSL output",
-                ExplicitWin32Error{error});
+            WinError("failed to copy WSL output", ExplicitWin32Error{error});
         }
         return std::move(output);
     }
-
+private:
     devicefs::ReallocUtf8String output{};
 };
 
@@ -253,24 +253,19 @@ struct WslProcess {
         PipeCopy, PipeCapture, SambaReadinessReader> standard_output;
     std::optional<PipeCopy> standard_error;
 
+    WslProcess(WslProcess &&) = default;
+    WslProcess(const WslProcess &) = delete;
+    auto operator=(WslProcess &&) -> WslProcess & = delete;
+    auto operator=(const WslProcess &) -> WslProcess & = delete;
+
+    [[nodiscard]]
     constexpr auto GetToken(this auto &self) noexcept -> auto & {
         return self.profile.get_deleter().token;
     }
 
-    WslProcess(const WslProcess &) = delete;
-    auto operator=(const WslProcess &) -> WslProcess & = delete;
-    WslProcess(WslProcess &&) = default;
-    auto operator=(WslProcess &&) -> WslProcess & = delete;
-
-    ~WslProcess() {
-        if (profile && (process.hProcess != nullptr) &&
-            !wil::handle_wait(process.hProcess, 0)) {
-            // UnloadUserProfile must not run until the child has exited. An
-            // abandoned WSL process therefore retains the loaded profile and
-            // its associated token until this process exits.
-            GetToken().release();
-            profile.release();
-        }
+    [[nodiscard]]
+    auto Wait(const std::chrono::milliseconds timeout) const noexcept -> bool {
+        return WaitForProcess(process.hProcess, timeout);
     }
 
     auto Finish() {
@@ -309,6 +304,15 @@ struct WslProcess {
         };
     }
 
+    ~WslProcess() {
+        if (profile && (process.hProcess != nullptr) && !Wait(0ms)) {
+            // UnloadUserProfile must not run until the child has exited. An
+            // abandoned WSL process therefore retains the loaded profile and
+            // its associated token until this process exits.
+            GetToken().release();
+            profile.release();
+        }
+    }
 private:
     WslProcess() noexcept = default;
     friend class WslProcessFactory;
@@ -505,7 +509,8 @@ concept FishProgramRange = FishProgram<
         if (result) {
             return;
         }
-        const auto extra_message = [&started, &result] noexcept -> std::string {
+        const auto extra_message = [&started, &result] [[msvc::noinline]]
+            noexcept -> std::string {
             if (result.error() != ERROR_BROKEN_PIPE) {
                 return {};
             }
@@ -569,8 +574,7 @@ auto SendPbsFishSignal(
             std::array{program},
             std::span<const char8_t>{});
     }();
-    if (!WaitForProcess(
-            request.process.hProcess, kControlTimeout)) {
+    if (!request.Wait(kControlTimeout)) {
         throw std::runtime_error(std::format(
             "the WSL {} request did not exit before its timeout",
             text));
@@ -580,17 +584,6 @@ auto SendPbsFishSignal(
         throw std::runtime_error(std::format(
             "the WSL {} request exited with code {}",
             text, result.exit_code));
-    }
-}
-
-auto TrySendPbsFishSignal(
-    const std::string_view pid_file,
-    const std::string_view stop_file,
-    const PbsFishSignal signal) noexcept {
-    try {
-        SendPbsFishSignal(pid_file, stop_file, signal);
-    } catch (const std::exception &error) {
-        TryWriteError("could not signal the PBS operation", error);
     }
 }
 
@@ -632,8 +625,14 @@ struct PbsFishOperation {
             process{MakeProcess(configuration, namespace_override,
                 request, parallel_images)} {}
 
-    [[nodiscard]] auto Process() const noexcept {
+    [[nodiscard]]
+    auto Process() const noexcept {
         return process.process.hProcess;
+    }
+
+    [[nodiscard]]
+    auto Wait(const std::chrono::milliseconds timeout) const noexcept -> bool {
+        return process.Wait(timeout);
     }
 private:
     auto MakeProcess(const auto &, const auto &, const auto &, const bool);
@@ -652,7 +651,7 @@ private:
         const auto error = readiness.Finish();
         operation.process.standard_output.emplace<std::monostate>();
         if (error != ERROR_SUCCESS) {
-            if (WaitForProcess(operation.Process(), 0ms)) {
+            if (operation.Wait(0ms)) {
                 throw std::runtime_error(std::format(
                     "the PBS view operation exited before Samba "
                     "reported readiness with code {}",
@@ -676,19 +675,20 @@ private:
 }
 
 [[nodiscard]] auto StopPbsFish(PbsFishOperation &operation) {
-    if (!WaitForProcess(operation.Process(), 0ms)) {
-        TrySendPbsFishSignal(
-            operation.control_paths.GetPidFile(),
-            operation.control_paths.GetStopFile(),
-            PbsFishSignal::Term);
-        if (!WaitForProcess(
-                operation.Process(), operation.term_grace)) {
-            TrySendPbsFishSignal(
-                operation.control_paths.GetPidFile(),
-                operation.control_paths.GetStopFile(),
-                PbsFishSignal::Kill);
-            if (!WaitForProcess(
-                    operation.Process(), operation.kill_grace)) {
+    const auto try_send_signal = [&operation = std::as_const(operation)]
+        (const PbsFishSignal signal) {
+        try {
+            SendPbsFishSignal(operation.control_paths.GetPidFile(),
+                operation.control_paths.GetStopFile(), signal);
+        } catch (const std::exception &error) {
+            TryWriteError("failed to signal the PBS operation", error);
+        }
+    };
+    if (!operation.Wait(0ms)) {
+        try_send_signal(PbsFishSignal::Term);
+        if (!operation.Wait(operation.term_grace)) {
+            try_send_signal(PbsFishSignal::Kill);
+            if (!operation.Wait(operation.kill_grace)) {
                 throw std::runtime_error(
                     "the PBS operation did not exit after the KILL request");
             }
@@ -708,7 +708,7 @@ auto TryStopPbsFish(PbsFishOperation &operation) noexcept -> void {
                 result.exit_code);
         }
     } catch (const std::exception &error) {
-        TryWriteError("GNU/Linux view cleanup failed", error);
+        TryWriteError("the GNU/Linux view cleanup failed", error);
     }
 }
 
@@ -862,7 +862,7 @@ auto PbsFishOperation::MakeProcess(const auto &configuration,
     }();
 
     while (true) {
-        if (WaitForProcess(operation.Process(), kPollInterval)) {
+        if (operation.Wait(kPollInterval)) {
             return operation.process.Finish();
         }
         if (wil::event_is_signaled(cancellation_event)) {

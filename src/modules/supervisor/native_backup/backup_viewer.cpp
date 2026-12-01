@@ -38,8 +38,9 @@ import devicefs.terminal.vt;
 
 using devicefs::terminal::Transcode;
 
-using namespace wil::literals;
+using namespace std::chrono_literals;
 using namespace std::string_view_literals;
+using namespace wil::literals;
 
 namespace internal {
 
@@ -252,8 +253,7 @@ auto WaitForViewSession(
             devicefs::stdout, "Closing the selective-view operation.\n");
         return internal::kCancelledExitCode;
     }
-    if (WaitForProcess(
-            fish.Process(), std::chrono::milliseconds{0})) {
+    if (fish.Wait(0ms)) {
         throw std::runtime_error(std::format(
             "the GNU/Linux view operation exited before the VHDX could be "
             "attached with code {}",

@@ -292,17 +292,15 @@ namespace devicefs_child_detail {
     const wil::zstring_view read_user,
     const bool use_known_data_map,
     const auto &dirty_maps) {
-    const auto handle_count = devicefs::math::SafeSum(
+    const auto source_count = devicefs::math::SafeSum(
         std::size(snapshot_handles), std::size(dirty_maps));
-    const auto inherited_handles = NEW_MALLOCA_BUFFER(HANDLE, handle_count);
+    const auto inherited_handles = NEW_MALLOCA_BUFFER(HANDLE, source_count);
     auto handle_index = 0uz;
     const auto add_handle = [&handle_index, &inherited_handles]
         (const auto &handle) noexcept {
         inherited_handles[handle_index++] = handle;
     };
 
-    const auto source_count = devicefs::math::SafeSum(
-        std::size(snapshot_handles), std::size(dirty_maps));
     const auto source_buffer = NEW_MALLOCA_BUFFER(DeviceFsSource, source_count);
     const auto sources_first = source_buffer.CreateObjects(snapshot_handles,
         [&add_handle](const auto &entry) {
@@ -328,7 +326,7 @@ namespace devicefs_child_detail {
 
     return DeviceFsProcess{DeviceFsStartRequest{
         .sources = std::span{source_buffer.get(), source_count},
-        .inherited_handles = std::span{inherited_handles.get(), handle_count},
+        .inherited_handles = std::span{inherited_handles.get(), source_count},
         .mount_target = DeviceFsProcess::kMountTarget,
         .read_user = read_user,
         .expose_known_data_map = use_known_data_map,

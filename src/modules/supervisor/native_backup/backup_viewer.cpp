@@ -230,20 +230,16 @@ auto WaitForViewSession(
         devicefs::stdout,
         "Samba reported that the view RPC service is ready.\n");
 
-    static constexpr auto kDeviceSourcePrefix =
-        std::string_view{devicefs::rpc::kDeviceSourcePrefix};
-    static constexpr auto kTcpSourcePrefix =
-        std::string_view{devicefs::rpc::kTcpSourcePrefix};
-    const auto source = std::array{
-        internal::DeviceFsSource{
-            .name{vhdx_filename},
-            .source{devicefs::terminal::vt::Concatenate<kDeviceSourcePrefix,
-                kTcpSourcePrefix>(), address, ':', port},
-        },
-    };
     auto devicefs = internal::ViewDeviceFsChild{
         internal::DeviceFsStartRequest{
-            .sources = source,
+            .sources = std::array{
+                internal::DeviceFsSource{
+                    .name{vhdx_filename},
+                    .source{devicefs::terminal::vt::Concatenate<
+                        devicefs::rpc::kDeviceSourcePrefix,
+                        devicefs::rpc::kTcpSourcePrefix>(), address, ':', port},
+                },
+            },
             .mount_target = Transcode<std::string>(devicefs_mount.native()),
             .read_user = read_user,
             .rpc_password = std::string_view{

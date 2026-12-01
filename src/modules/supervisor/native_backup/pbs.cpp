@@ -471,9 +471,12 @@ struct UniquePipe {
 }
 
 template <class T>
-concept FishProgramRange = std::same_as<
-    std::remove_cvref_t<decltype(*std::declval<T>().begin())>,
-    std::span<const char>>;
+concept FishProgram = std::same_as<T, std::span<const char>> ||
+    std::same_as<T, std::string_view>;
+
+template <class T>
+concept FishProgramRange = FishProgram<
+    std::remove_cvref_t<decltype(*std::declval<T>().begin())>>;
 
 [[nodiscard]] auto StartWslFish(InchoateWslFishProcess &&started,
     const FishProgramRange auto &programs,
@@ -563,7 +566,7 @@ auto SendPbsFishSignal(
             ReadBackupConfiguration(persistent.configuration);
         return StartWslFish(
             StartInchoateWslFishProcess(configuration, arguments),
-            std::array{std::span<const char>{program}},
+            std::array{program},
             std::span<const char8_t>{});
     }();
     if (!WaitForProcess(

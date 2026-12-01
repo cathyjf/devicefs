@@ -21,13 +21,12 @@ module;
 module devicefs.supervisor.native_backup:vhdx_attachment;
 
 import std;
+import <devicefs/common.h>;
+import <devicefs/malloca.h>;
 import <devicefs/windows_imports.h>;
 import :internal;
-import <devicefs/common.h>;
+import devicefs.constant_sequence;
 import devicefs.stream_writer;
-
-#undef stderr
-#undef stdout
 
 namespace {
 
@@ -367,35 +366,62 @@ class MountedVolume {
 public:
     MountedVolume(const std::filesystem::path &directory,
         const wil::nonnull_zwstring_view volume_root) :
-        mount_path_{directory.native()} {
-        if (!mount_path_.ends_with(L'\\')) {
-            mount_path_.push_back(L'\\');
-        }
-        if (!SetVolumeMountPointW(mount_path_.c_str(), volume_root.c_str())) {
+        mount_path_{directory} {
+        InvokeWithMountPath([this, volume_root](const wil::zwstring_view path) {
+            if (!path.empty() && SetVolumeMountPointW(path.c_str(),
+                    volume_root.c_str())) {
+                return;
+            }
             WinError("failed to mount the attached volume at {}",
-                std::wstring_view{directory.native()});
-        }
+                std::wstring_view{mount_path_.native()});
+        });
     }
 
     MountedVolume(const MountedVolume &) = delete;
-    auto operator=(const MountedVolume &) -> MountedVolume & = delete;
     MountedVolume(MountedVolume &&) = delete;
+    auto operator=(const MountedVolume &) -> MountedVolume & = delete;
     auto operator=(MountedVolume &&) -> MountedVolume & = delete;
 
     ~MountedVolume() noexcept {
-        if (!DeleteVolumeMountPointW(mount_path_.c_str())) {
+        InvokeWithMountPath([this](const wil::zwstring_view path)
+            noexcept {
+            if (!path.empty() && DeleteVolumeMountPointW(path.c_str())) {
+                return;
+            }
             [this] [[msvc::noinline]] noexcept {
                 devicefs::WriteToStream(devicefs::stderr,
                     "backup-supervisor: attached-volume mount cleanup failed: {}\n",
                     TryConstructWinError(
                         "failed to remove the attached-volume mount point {}",
-                        std::wstring_view{mount_path_}));
+                        std::wstring_view{mount_path_.native()}));
             }();
-        }
+        });
     }
 
 private:
-    std::wstring mount_path_;
+    auto InvokeWithMountPath(auto &&callback) const
+        noexcept(noexcept(callback(std::declval<wil::zwstring_view>())))
+        -> decltype(callback(std::declval<wil::zwstring_view>())) {
+        const auto &native = mount_path_.native();
+        if (native.ends_with(L'\\')) {
+            return callback(wil::zwstring_view{native});
+        }
+        if (native.size() >= (SIZE_MAX - 1uz)) {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return callback(wil::zwstring_view{});
+        }
+        const auto sequence = devicefs::DeferredSequence{native, L'\\', L'\0'};
+        const auto length = devicefs::SequenceLength(sequence);
+        const auto buffer = NEW_MALLOCA_BUFFER_NOTHROW(wchar_t, length);
+        if (!buffer) {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return callback(wil::zwstring_view{});
+        }
+        devicefs::JoinSequences(buffer.get(), sequence);
+        return callback(wil::zwstring_view{buffer.get(), length - 1uz});
+    }
+
+    const std::filesystem::path &mount_path_;
 };
 
 } // namespace internal

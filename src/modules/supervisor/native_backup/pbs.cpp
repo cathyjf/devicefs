@@ -496,12 +496,29 @@ concept FishProgramRange = std::same_as<
         ForwardPipeOutput{
             .destination = GetStdHandle(STD_ERROR_HANDLE)});
 
-    const auto write_input = [handle = started.standard_input.get()](
-        const auto &input) {
-        if (const auto result = WriteEntireBuffer(handle, input);
-            !result) {
-            WinError("failed to write the WSL input", result.error());
+    const auto write_input = [handle = started.standard_input.get(),
+        &started = std::as_const(started)](const auto &input) {
+        const auto result = WriteEntireBuffer(handle, input);
+        if (result) {
+            return;
         }
+        const auto extra_message = [&started, &result] noexcept -> std::string {
+            if (result.error() != ERROR_BROKEN_PIPE) {
+                return {};
+            }
+            auto code = DWORD{};
+            if (!GetExitCodeProcess(started.process.process.hProcess, &code) ||
+                    (code == STILL_ACTIVE)) {
+                return {};
+            }
+            try {
+                return std::format(" because the WSL process terminated "
+                    "prematurely with exit code 0x{:08x}"sv, code);
+            } catch (...) {}
+            return {};
+        }();
+        WinError("failed to write the WSL input{}",
+            std::string_view{extra_message}, result.error());
     };
     for (const auto program : programs) {
         write_input(program);
@@ -683,12 +700,12 @@ auto TryStopPbsFish(PbsFishOperation &operation) noexcept -> void {
         if (result.exit_code != 0) {
             devicefs::WriteToStream(
                 devicefs::stdout,
-                "The Linux view operation exited with code {} "
+                "The GNU/Linux view operation exited with code {} "
                 "during cleanup.\n",
                 result.exit_code);
         }
     } catch (const std::exception &error) {
-        TryWriteError("Linux view cleanup failed", error);
+        TryWriteError("GNU/Linux view cleanup failed", error);
     }
 }
 

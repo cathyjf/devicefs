@@ -33,10 +33,19 @@ concept IsSpecialSequence = requires {
     requires static_cast<bool>(std::remove_cvref_t<T>::kIsSpecialSequence);
 };
 
+template <bool NoThrow = false>
 [[msvc::forceinline]]
-constexpr auto GenericSize(const auto &object) {
+constexpr auto GenericSize(const auto &object) noexcept(NoThrow) {
     if constexpr (IsSequence<decltype(object)>) {
-        return std::size(object);
+        if constexpr (!NoThrow || noexcept(std::size(object))) {
+            return std::size(object);
+        } else {
+            static_assert(noexcept(object.size_nothrow()),
+                "to support a nonthrowing length computation, a sequence must "
+                "provide either a nonthrowing `size` or `size_nothrow` member "
+                "function");
+            return object.size_nothrow();
+        }
     } else {
         static_assert(!IsSpecialSequence<decltype(object)>,
             "a special sequence must define a `size` function");
@@ -138,30 +147,61 @@ concept IsNarrowingRequired = requires {
         std::declval<Target &>());
 };
 
-template <class Target, class Source>
+template <std::integral Target, std::integral Source, bool NoThrow = false>
 [[gsl::suppress("26494", justification:
     "Either the `output` variable will be fully written by `TryCast` or an "
     "exception will be thrown by this function. An uninitialized value will "
     "not be returned.")]]
 [[msvc::forceinline]]
 constexpr auto SafeNarrow(const Source source)
-    noexcept (!IsNarrowingRequired<Target, Source>) {
+    noexcept (!IsNarrowingRequired<Target, Source> || NoThrow) {
+    using NoThrowReturn = decltype([] static {
+        if constexpr (NoThrow) {
+            return devicefs::math::SafeAugend<Target, true>{};
+        } else {
+            return std::monostate{};
+        }
+    }());
+    using WrapSafeResult = decltype([][[msvc::forceinline]](const Target result)
+        static noexcept {
+        if constexpr (NoThrow) {
+            return NoThrowReturn{result};
+        } else {
+            return result;
+        }
+    });
     if constexpr (IsNarrowingRequired<Target, Source>) {
         /* [[indeterminate]] */ Target output;
         if (!devicefs::terminal::TryCast(source, output)) {
-            throw std::bad_alloc{};
+            if constexpr (NoThrow) {
+                return NoThrowReturn{Target{}, true};
+            } else {
+                throw std::bad_alloc{};
+            }
         }
-        return output;
+        return WrapSafeResult::operator()(output);
     } else {
-        return source;
+        return WrapSafeResult::operator()(source);
     }
+}
+
+export template <class SizeType = std::size_t, bool NoThrow = false>
+[[msvc::forceinline]]
+constexpr auto SequenceLength(const auto &...args) noexcept(NoThrow) {
+    const auto sum = (devicefs::math::SafeAugend<std::size_t, NoThrow>{} + ... +
+        GenericSize<NoThrow>(args));
+    if constexpr (NoThrow) {
+        if (sum.overflow) {
+            return devicefs::math::SafeAugend<SizeType, true>{SizeType{}, true};
+        }
+    }
+    return SafeNarrow<SizeType, decltype(sum.integer), NoThrow>(sum.integer);
 }
 
 export template <class SizeType = std::size_t>
 [[msvc::forceinline]]
-constexpr auto SequenceLength(const auto &...args) {
-    return SafeNarrow<SizeType>((devicefs::math::SafeAugend{0uz} + ... +
-        GenericSize(args)).integer);
+constexpr auto SequenceLengthNoThrow(const auto &...args) noexcept {
+    return SequenceLength<SizeType, true>(args...);
 }
 
 export template <class... Types>
@@ -173,12 +213,18 @@ public:
     constexpr DeferredSequence(Types &&...args) :
         tuple_{std::forward<Types>(args)...} {}
 
+    template <bool NoThrow = false>
     [[msvc::forceinline]]
-    constexpr auto size() const {
+    constexpr auto size() const noexcept(NoThrow) {
         return std::apply([] [[msvc::forceinline]] (const auto &...args)
-            static {
-            return SequenceLength(args...);
+            static noexcept(NoThrow) {
+            return SequenceLength<std::size_t, NoThrow>(args...);
         }, tuple_);
+    }
+
+    [[msvc::forceinline]]
+    constexpr auto size_nothrow() const noexcept {
+        return this->template size<true>();
     }
 
     [[msvc::forceinline]]

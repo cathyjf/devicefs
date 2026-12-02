@@ -58,6 +58,13 @@ constexpr auto CountDigitsTable = [] static consteval noexcept {
     return entries;
 }();
 
+template <std::unsigned_integral T>
+[[msvc::forceinline]]
+constexpr auto IsSumOutOfBounds(const T left, const T right) {
+    constexpr auto max = std::numeric_limits<T>::max();
+    return (right > (max - left));
+}
+
 } // devicefs::math::detail
 
 export namespace devicefs::math {
@@ -70,15 +77,50 @@ template <std::size_t Dividend, std::size_t Divisor>
     return (Dividend / Divisor) + ((Dividend % Divisor) != 0);
 }
 
-template <std::unsigned_integral T>
+template <std::unsigned_integral T, bool NoThrow = false>
+struct SafeAugend;
+
+template <std::unsigned_integral T, bool NoThrow = false>
 [[msvc::forceinline]]
 constexpr auto SafeSum(const T left, const T right) {
-    constexpr auto max = std::numeric_limits<T>::max();
-    if (right > (max - left)) {
-        throw std::bad_alloc{};
+    const auto overflow = detail::IsSumOutOfBounds(left, right);
+    if constexpr (!NoThrow) {
+        if (overflow) {
+            throw std::bad_alloc{};
+        }
+        return left + right;
+    } else {
+        // Overflowing unsigned addition is well-defined.
+        // If signed addition is later supported, overflow will need to be
+        // checked before computing the sum.
+        return SafeAugend<T, true>{std::plus<T>{}(left, right), overflow};
     }
-    return left + right;
 }
+
+template <std::unsigned_integral T, bool NoThrow>
+struct SafeAugend {
+    T integer{};
+    [[msvc::no_unique_address]] std::conditional_t<NoThrow,
+        bool, std::monostate> overflow{};
+    [[msvc::forceinline]]
+    constexpr auto operator+(const T right) const {
+        if constexpr (NoThrow) {
+            if (overflow) {
+                return auto(*this);
+            }
+        }
+        return SafeAugend{SafeSum<T, NoThrow>(integer, right)};
+    }
+    [[msvc::forceinline]]
+    constexpr auto operator+(const SafeAugend right) const {
+        if constexpr (NoThrow) {
+            if (right.overflow) {
+                return SafeAugend{T{}, true};
+            }
+        }
+        return operator+(right.integer);
+    }
+};
 
 template <std::unsigned_integral T>
 [[msvc::forceinline]]
@@ -89,15 +131,6 @@ constexpr auto SafeProduct(const T left, const T right) {
     }
     return left * right;
 }
-
-template <std::unsigned_integral T>
-struct SafeAugend {
-    T integer{};
-    [[msvc::forceinline]]
-    constexpr auto operator+(const T right) const {
-        return SafeAugend{SafeSum(integer, right)};
-    }
-};
 
 template <std::uint64_t Base = 10,
     std::unsigned_integral Result = std::uint8_t,

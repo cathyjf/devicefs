@@ -406,19 +406,19 @@ private:
         if (native.ends_with(L'\\')) {
             return callback(wil::zwstring_view{native});
         }
-        if (native.size() >= (SIZE_MAX - 1uz)) {
+        const auto sequence = devicefs::DeferredSequence{native, L'\\', L'\0'};
+        const auto length = devicefs::SequenceLengthNoThrow(sequence);
+        if (length.overflow) {
             SetLastError(ERROR_NOT_ENOUGH_MEMORY);
             return callback(wil::zwstring_view{});
         }
-        const auto sequence = devicefs::DeferredSequence{native, L'\\', L'\0'};
-        const auto length = devicefs::SequenceLength(sequence);
-        const auto buffer = NEW_MALLOCA_BUFFER_NOTHROW(wchar_t, length);
+        const auto buffer = NEW_MALLOCA_BUFFER_NOTHROW(wchar_t, length.integer);
         if (!buffer) {
             SetLastError(ERROR_NOT_ENOUGH_MEMORY);
             return callback(wil::zwstring_view{});
         }
         devicefs::JoinSequences(buffer.get(), sequence);
-        return callback(wil::zwstring_view{buffer.get(), length - 1uz});
+        return callback(wil::zwstring_view{buffer.get(), length.integer - 1uz});
     }
 
     const std::filesystem::path &mount_path_;

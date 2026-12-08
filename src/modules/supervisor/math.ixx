@@ -69,6 +69,12 @@ constexpr auto IsSumOutOfBounds(const T left, const T right) {
 
 export namespace devicefs::math {
 
+template <auto Boundary>
+[[msvc::forceinline, nodiscard]]
+constexpr auto RoundUp(const auto value) noexcept {
+    return value + (Boundary - value % Boundary) % Boundary;
+}
+
 // Ceiling division requires a nonzero divisor. Rounding the quotient up after
 // division avoids the overflow possible when adding `divisor - 1` beforehand.
 template <std::size_t Dividend, std::size_t Divisor>

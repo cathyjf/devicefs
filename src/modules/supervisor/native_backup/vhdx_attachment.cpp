@@ -27,6 +27,7 @@ import <devicefs/windows_imports.h>;
 import :internal;
 import devicefs.constant_sequence;
 import devicefs.stream_writer;
+import devicefs.supervisor.math;
 
 namespace {
 
@@ -47,8 +48,8 @@ constexpr auto kShareMode =
         // specify that the `bytes` returned is divisible by `sizeof(wchar_t)`.
         // For simplicity, if `bytes` is not so divisible, we round `bytes`
         // up to the next-highest multiple of `sizeof(wchar_t)`.
-        constexpr auto wc_s = sizeof(wchar_t);
-        return bytes + (wc_s - bytes % wc_s) % wc_s;
+        return devicefs::math::RoundUp<
+            CompileTimeCast<decltype(bytes), sizeof(wchar_t)>()>(bytes);
     }();
     auto path = std::wstring(bytes / sizeof(wchar_t), L'\0');
     if (const auto status = GetVirtualDiskPhysicalPath(

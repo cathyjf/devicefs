@@ -25,6 +25,22 @@ template <std::size_t Value>
 constexpr auto is_size_constant<
     std::integral_constant<std::size_t, Value>> = true;
 
+// This implementation of `max` is similar to `std::max` except that, unlike
+// the MSVC implementation of `std::max`, it avoids an out-of-line call when
+// there are more than two operands.
+[[msvc::forceinline, nodiscard]]
+constexpr auto max(const auto &first, const auto &second,
+    const auto &...remaining) noexcept
+    -> decltype(std::max({first, second, remaining...})) {
+    if constexpr (sizeof...(remaining) == 0) {
+        return (first > second) ? first : second;
+    } else if (first > second) {
+        return max(first, remaining...);
+    } else {
+        return max(second, remaining...);
+    }
+}
+
 } // namespace realloc_vector_detail
 
 namespace devicefs {
@@ -42,7 +58,7 @@ export template <class T, bool ZeroInitialize = true,
         std::size_t, realloc_vector_detail::max_size<T>>>
     requires (std::is_implicit_lifetime_v<T> &&
         std::is_trivially_copyable_v<T> &&
-        (alignof(T) <= __STDCPP_DEFAULT_NEW_ALIGNMENT__) &&
+        (alignof(T) <= MEMORY_ALLOCATION_ALIGNMENT) &&
         (realloc_vector_detail::is_size_constant<MaxSizeType> ||
             (std::is_same_v<MaxSizeType, std::size_t>)))
 class ReallocVector {
@@ -55,6 +71,8 @@ public:
         static_assert(MaxSizeType::value <= max_size);
     }
 
+    // A user-specified `maximum_size` is a memory-management hint and not a
+    // constraint on the observable behavior of the `ReallocVector`.
     explicit constexpr ReallocVector(const std::size_t maximum_size = max_size)
         noexcept
         requires (!realloc_vector_detail::is_size_constant<MaxSizeType>) :
@@ -174,11 +192,12 @@ private:
             if (new_size > max_size_) [[unlikely]] {
                 throw std::bad_alloc{};
             }
-            const auto new_reservation = new_reservation_size(new_size);
+            const auto [new_reservation, new_reservation_bytes] =
+                new_reservation_size(new_size);
             [[gsl::suppress("26408", justification:
                 "`realloc` is required to resize a memory allocation.")]]
             auto *const buffer = static_cast<T *>(std::realloc(
-                storage_.get(), new_reservation * sizeof(T)));
+                storage_.get(), new_reservation_bytes));
             if (!buffer) {
                 throw std::bad_alloc{};
             }
@@ -198,21 +217,36 @@ private:
         }
     }
 
-    auto new_reservation_size(const std::size_t new_size) const noexcept
-        -> std::size_t {
+    [[msvc::forceinline, nodiscard]]
+    auto new_reservation_size(const std::size_t new_size) const noexcept {
+        struct Reservation {
+            std::size_t items;
+            std::size_t bytes;
+        };
         if (new_size < size_) {
-            return new_size;
+            return Reservation{new_size, new_size * sizeof(T)};
         }
-        const auto minimum_reservation = std::min<std::size_t>(10uz, max_size_);
-        constexpr auto geometric_factor = 2uz;
-        const auto fraction_max_size = max_size_ / geometric_factor;
-        const auto proposed_max = (reservation_ > fraction_max_size) ?
-            max_size_ : (reservation_ * geometric_factor);
-        if (new_size > minimum_reservation) {
-            return (new_size > proposed_max) ? new_size : proposed_max;
+        const auto tentative_items = [this, new_size] [[msvc::forceinline]] {
+            const auto minimum_reservation = std::min<std::size_t>(
+                10uz, max_size_);
+            constexpr auto geometric_factor = 2uz;
+            const auto fraction_max_size = max_size_ / geometric_factor;
+            const auto proposed_max = (reservation_ > fraction_max_size) ?
+                max_size_ : (reservation_ * geometric_factor);
+            return realloc_vector_detail::max(new_size, minimum_reservation,
+                proposed_max);
+        }();
+        // On Windows, `std::realloc` always allocates a memory block aligned to
+        // `MEMORY_ALLOCATION_ALIGNMENT`, so rounding the requested bytes up to
+        // that alignment exposes additional space without a larger allocation.
+        const auto tentative_bytes = tentative_items * sizeof(T);
+        const auto rounded_bytes = devicefs::math::RoundUp<
+            MEMORY_ALLOCATION_ALIGNMENT>(tentative_bytes);
+        if ((rounded_bytes == 0) || (rounded_bytes == tentative_bytes)) {
+            return Reservation{tentative_items, tentative_bytes};
+        } else {
+            return Reservation{rounded_bytes / sizeof(T), rounded_bytes};
         }
-        return (minimum_reservation > proposed_max) ?
-            minimum_reservation : proposed_max;
     }
 
     [[msvc::no_unique_address]] MaxSizeType max_size_;

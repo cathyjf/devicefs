@@ -137,22 +137,30 @@ public:
         storage_.reset();
     }
 
-    auto operator[](const std::size_t index) noexcept -> T & {
-        return storage_[index];
+    [[msvc::forceinline]]
+    auto operator[](this auto &&self, const std::size_t index) noexcept
+        -> decltype(auto) {
+        return std::forward_like<decltype(self)>(self.storage_[index]);
     }
 
-    auto operator[](const std::size_t index) const noexcept -> const T & {
-        return storage_[index];
+    template <class Element, class Self>
+        requires (std::same_as<Element, const T> ||
+            (std::same_as<Element, T> &&
+                !std::is_const_v<std::remove_reference_t<Self>>))
+    [[msvc::forceinline]]
+    operator std::span<Element>(this Self &&self) noexcept {
+        return {self.data(), self.size()};
     }
 
-    operator std::span<const T>() const noexcept {
-        return {storage_.get(), size_};
+    [[msvc::forceinline]]
+    auto data(this auto &&self) noexcept
+        -> std::conditional_t<
+            std::is_const_v<std::remove_reference_t<decltype(self)>>,
+            const T *, T *> {
+        return self.storage_.get();
     }
 
-    auto data() const noexcept {
-        return storage_.get();
-    }
-
+    [[msvc::forceinline]]
     auto size() const noexcept -> std::size_t {
         return size_;
     }

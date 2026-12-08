@@ -65,15 +65,9 @@ template <typename... DeviceTypes>
 using SelectedWindowsBlockDevice = WindowsBlockDevice<
     (std::same_as<DeviceTypes, WindowsBlockDevice<true>> || ...)>;
 
-// `std::conditional_t` needs both type arguments to be valid. An incomplete
-// primary template lets the alias name `VariantMultiBlockDevice<T>` without
-// defining a one-type wrapper.
-template <typename... DeviceTypes>
-struct VariantMultiBlockDevice;
-
 template <BlockDevice... DeviceTypes>
     requires (sizeof...(DeviceTypes) > 1)
-struct VariantMultiBlockDevice<DeviceTypes...> {
+struct VariantMultiBlockDevice {
     const std::uint64_t length;
     std::variant<DeviceTypes...> contents;
 
@@ -128,10 +122,15 @@ struct VariantMultiBlockDevice<DeviceTypes...> {
 
 template <BlockDevice... DeviceTypes>
     requires (sizeof...(DeviceTypes) > 0)
-using VariantBlockDevice = std::conditional_t<
-    sizeof...(DeviceTypes) == 1,
-    std::tuple_element_t<0, std::tuple<DeviceTypes...>>,
-    VariantMultiBlockDevice<DeviceTypes...>>;
+using VariantBlockDevice = typename decltype([] static noexcept {
+    if constexpr (sizeof...(DeviceTypes) == 1) {
+        return std::type_identity<
+            std::tuple_element_t<0, std::tuple<DeviceTypes...>>>{};
+    } else {
+        return std::type_identity<
+            VariantMultiBlockDevice<DeviceTypes...>>{};
+    }
+}())::type;
 
 template <BlockDevice Destination, BlockDevice Source>
 [[nodiscard]] auto VariantFromBlockDevice(Source source) noexcept

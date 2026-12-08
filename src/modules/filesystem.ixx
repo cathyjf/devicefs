@@ -178,20 +178,14 @@ namespace {
 using namespace std::string_view_literals;
 
 constexpr auto kDefaultStopEvent = "Local\\devicefs-stop"sv;
-constexpr auto kFileSystemName = L"DEVICEFS"sv;
+constexpr auto kFileSystemName = std::span{L"DEVICEFS"};
 constexpr auto kKnownDataMapSuffix = L".known-data.bitmap";
-static_assert(kFileSystemName.size() + 1 <=
-    std::size(FSP_FSCTL_VOLUME_PARAMS{}.FileSystemName),
-    "The filesystem name and its terminator must fit the WinFsp volume parameters.");
 constexpr auto kMaxNameLength = UINT16{255};
 constexpr auto kMaxDirectoryInfoSize =
-    sizeof(FSP_FSCTL_DIR_INFO) + kMaxNameLength * sizeof(wchar_t);
-static_assert(std::in_range<decltype(FSP_FSCTL_DIR_INFO::Size)>(kMaxDirectoryInfoSize),
-    "The largest directory record must fit in the FSP_FSCTL_DIR_INFO::Size field.");
+    CompileTimeCast<decltype(FSP_FSCTL_DIR_INFO::Size),
+        sizeof(FSP_FSCTL_DIR_INFO) + kMaxNameLength * sizeof(wchar_t)>();
 constexpr auto kMaxMountPrefixLength = std::size(FSP_FSCTL_VOLUME_PARAMS{}.Prefix) - 1;
 constexpr auto kVolumeLabel = L"DEVICEFS"sv;
-static_assert(kVolumeLabel.size() <= std::size(FSP_FSCTL_VOLUME_INFO{}.VolumeLabel),
-    "The volume label must fit the WinFsp volume information buffer.");
 constexpr auto kRootInfo = FSP_FSCTL_FILE_INFO{
     .FileAttributes = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY,
     .IndexNumber = 1,
@@ -592,10 +586,12 @@ public:
             // Give raw-device reads page-aligned buffers.
             .AlwaysUseDoubleBuffering = 1,
         };
-        wcscpy_s(params.FileSystemName, kFileSystemName.data());
+        std::ranges::copy(kFileSystemName, std::span{params.FileSystemName}.
+            template first<kFileSystemName.size()>().begin());
 
         if (mount_.network) {
-            wcscpy_s(params.Prefix, mount_.value.c_str());
+            std::ranges::copy(mount_.value, std::span{params.Prefix}.
+                first(mount_.value.size() + 1).begin());
         }
         auto device = std::wstring{mount_.network
             ? L"" FSP_FSCTL_NET_DEVICE_NAME
@@ -664,7 +660,8 @@ private:
         info->FreeSize = 0;
         info->VolumeLabelLength =
             CompileTimeCast<UINT16, kVolumeLabel.size() * sizeof(wchar_t)>();
-        std::ranges::copy(kVolumeLabel, &info->VolumeLabel[0]);
+        std::ranges::copy(kVolumeLabel, std::span{info->VolumeLabel}.
+            template first<kVolumeLabel.size()>().begin());
         return STATUS_SUCCESS;
     }
 
@@ -828,8 +825,9 @@ private:
             for (; current != self.files_.end(); ++current) {
                 const auto &file = current->second;
                 const auto name_bytes = file.name.size() * sizeof(wchar_t);
-                // Filename validation bounds the record by
-                // kMaxDirectoryInfoSize, which is asserted to fit this field.
+                // Filename validation ensures the record length does not exceed
+                // `kMaxDirectoryInfoSize`, so that the record fits in this
+                // field by construction.
                 info->Size = devicefs::terminal::FailFastCast<
                     decltype(info->Size)>(
                         sizeof(FSP_FSCTL_DIR_INFO) + name_bytes);

@@ -345,20 +345,26 @@ EOF
 WORKDIR /usr/src/proxmox
 RUN /bin/devicefs-sh <<'EOF'
 export DEB_BUILD_PROFILES=nocheck DEB_BUILD_OPTIONS=nocheck NOTEST=1
+m4 -PE <<'M4_TEMPLATE' | /bin/devicefs-sh +x
 while IFS= read -r -d '' config; do
     {
+        trap -- 'kill "$$"' ERR
         package=${config%%/*}
+        grep -q '^[[:space:]]*collapse_features[[:space:]]*=' "$config" ||
+            sed -i '1i collapse_features = false' "$config"
         {
-            grep -q '^[[:space:]]*collapse_features[[:space:]]*=' "$config" ||
-                sed -i '1i collapse_features = false' "$config"
-        } && ./build.sh "$package" 2>&1 |
-            awk -v prefix="[$package] " '{ print prefix $0; fflush() }'
-    } || kill "$$" &
+            set +uf +o pipefail
+            BASH_ARGV0=./build.sh
+            set -- "$package"
+            m4_undivert(./build.sh)
+        } 2>&1 | awk -v prefix="[$package] " '{ print prefix $0; fflush() }'
+    } &
 done < <(
     find . -maxdepth 3 -path './*/debian/debcargo.toml' -printf '%P\0' ||
         kill "$$"
 )
 wait
+M4_TEMPLATE
 
 cd build
 # `Packages` is the index APT reads to find the .deb files in this directory.

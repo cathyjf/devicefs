@@ -125,6 +125,7 @@ apt-get update
 apt-get \
     -o Dpkg::Options::=--force-confold \
     install --yes --no-install-recommends nala=0.16.0 patch
+rm -rf /var/lib/apt/lists
 
 # Increase Nala's download concurrency limit from 3 to 16.
 # Also distribute Proxmox package downloads across three mirrors.
@@ -150,7 +151,22 @@ patch /usr/lib/python3/dist-packages/nala/downloader.py <<'PATCH'
 +			if self.current[domain] > 15:
 PATCH
 
-rm -rf /var/lib/apt/lists
+# Patch Nala's `file_exists` function to decode `file:` URIs with
+# `Path.from_uri` before checking whether a package exists on disk.
+#
+# Some of the packages we build in `pbs-build` have a `+` in their
+# filenames. APT encodes `+` as `%2b` in the URIs it passes to Nala.
+# Nala 0.16.0 strips the `file:` prefix but leaves `%2b` intact, so it
+# fails to find those packages in our local APT repository.
+patch /usr/lib/python3/dist-packages/nala/downloader.py <<'PATCH'
+--- downloader.py
++++ downloader.py
+@@ -757,2 +757,2 @@
+-		if uri.startswith("file"):
+-			src = Path(uri.lstrip("file:"))
++		if uri.startswith("file:"):
++			src = Path.from_uri(uri)
+PATCH
 EOF
 
 #
@@ -332,7 +348,11 @@ export DEB_BUILD_PROFILES=nocheck DEB_BUILD_OPTIONS=nocheck NOTEST=1
 find . -maxdepth 3 -path './*/debian/debcargo.toml' -print0 |
     cut -z -d/ -f2 |
     xargs -0 -r -n1 -P0 /bin/devicefs-sh +x -c \
-        './build.sh "$1" 2>&1 |
+        'config="$1/debian/debcargo.toml"
+        if ! grep -q "^[[:space:]]*collapse_features[[:space:]]*=" "$config"; then
+            sed -i "1i collapse_features = false" "$config"
+        fi
+        ./build.sh "$1" 2>&1 |
             awk -v prefix="[$1] " "{ print prefix \$0; fflush() }"' argv0
 cd build
 # `Packages` is the index APT reads to find the .deb files in this directory.
@@ -396,7 +416,9 @@ pbs_build_deb=$(find . -maxdepth 1 -type f \
 # metapackage.
 dpkg --unpack "$pbs_build_deb"
 nala install -y --fix-broken --download-only --no-autoremove \
-    --no-install-recommends -o Debug::pkgProblemResolver=yes
+    --no-install-recommends -o Debug::pkgProblemResolver=yes \
+    -o Debug::pkgDepCache::AutoInstall=yes \
+    -o Debug::pkgDepCache::Marker=yes
 pbs_build_package=$(dpkg-deb --field "$pbs_build_deb" Package)
 dpkg --remove "$pbs_build_package"
 
@@ -410,11 +432,9 @@ readonly extraction_task=$!
 # Install the downloaded native dependencies normally.
 find /var/cache/apt/archives -maxdepth 1 -type f -name '*.deb' \
     ! -name 'librust-*.deb' -print0 |
-        xargs -0 -r apt-get install -y --no-download --no-install-recommends &
-readonly native_installation_task=$!
+        xargs -0 -r apt-get install -y --no-download --no-install-recommends
 
 wait "$extraction_task"
-wait "$native_installation_task"
 
 apt-get clean
 rm -rf /var/lib/apt/lists

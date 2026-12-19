@@ -345,15 +345,21 @@ EOF
 WORKDIR /usr/src/proxmox
 RUN /bin/devicefs-sh <<'EOF'
 export DEB_BUILD_PROFILES=nocheck DEB_BUILD_OPTIONS=nocheck NOTEST=1
-find . -maxdepth 3 -path './*/debian/debcargo.toml' -print0 |
-    cut -z -d/ -f2 |
-    xargs -0 -r -n1 -P0 /bin/devicefs-sh +x -c \
-        'config="$1/debian/debcargo.toml"
-        if ! grep -q "^[[:space:]]*collapse_features[[:space:]]*=" "$config"; then
-            sed -i "1i collapse_features = false" "$config"
-        fi
-        ./build.sh "$1" 2>&1 |
-            awk -v prefix="[$1] " "{ print prefix \$0; fflush() }"' argv0
+while IFS= read -r -d '' config; do
+    {
+        package=${config%%/*}
+        {
+            grep -q '^[[:space:]]*collapse_features[[:space:]]*=' "$config" ||
+                sed -i '1i collapse_features = false' "$config"
+        } && ./build.sh "$package" 2>&1 |
+            awk -v prefix="[$package] " '{ print prefix $0; fflush() }'
+    } || kill "$$" &
+done < <(
+    find . -maxdepth 3 -path './*/debian/debcargo.toml' -printf '%P\0' ||
+        kill "$$"
+)
+wait
+
 cd build
 # `Packages` is the index APT reads to find the .deb files in this directory.
 # APT accepts an uncompressed index for a local `file:` repository:
